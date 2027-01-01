@@ -20,4 +20,4 @@ PowerShell 7 scripts, run as `pwsh publish/<script>.ps1` from any directory. Out
 | bin and obj are wiped by hand, never by `dotnet clean` | After a publish for another RID, `dotnet clean` fails with `NETSDK1047` | the comment in `publish.ps1` |
 | Linux and macOS archives are written by `TarWriter` with mode `0755` | An archive written on NTFS loses the execute bit | `Publish-Rid.ps1` |
 | A local pack's version is SemVer with a letter-prefixed time, `-local.tHHmm` | A digits-only identifier with a leading zero fails restore with an error that names neither | `Pack-Local.ps1` validates the version before packing |
-| A version passed to a pack goes in as `PublicVersion` | The library maps `PublicVersion` to the NuGet version, and the version generator reads it for the assembly | `Pack-Local.ps1`; `release.yml` |
+| A version passed to a pack goes in as `PublicVersion` | The library maps `PublicVersion` to the NuGet version, and the version generator records it in the assembly as `AssemblyMetadata("PublicVersion")`; the assembly version is the time of the build | `Pack-Local.ps1`; `release.yml` |

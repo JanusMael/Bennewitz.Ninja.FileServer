@@ -100,7 +100,7 @@
         <RepositoryType>git</RepositoryType>
 
         <!-- The release workflow passes the tag's version in as PublicVersion, which the
-             version generator reads for assembly attributes. NuGet reads none of that, so it
+             version generator records as AssemblyMetadata. NuGet reads none of that, so it
              is mapped here as well; otherwise every published package would be 1.0.0. -->
         <Version Condition="'$(PublicVersion)' != ''">$(PublicVersion)</Version>
 
