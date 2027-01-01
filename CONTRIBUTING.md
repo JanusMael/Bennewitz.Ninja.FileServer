@@ -131,8 +131,9 @@ pwsh publish/publish.ps1 -All
 Versions follow a `YYYY.Q.MMDD` calendar scheme, `Q` being the quarter, so 5 January 2027 is
 `2027.1.105`. Releases up to `2026.11.16` followed `YYYY.M.D`. The tag is the source of truth:
 `scripts/release-target.cs` reads the version from it and refuses one that is malformed, or below the
-newest on NuGet.org, and the workflow passes it in as `PublicVersion`, which becomes both the
-assembly version and the NuGet package version. Nothing needs editing in a `.csproj` to cut a release.
+newest on NuGet.org, and the workflow passes it in as `PublicVersion`, which becomes the NuGet package
+version and is recorded in each assembly as `AssemblyMetadata("PublicVersion")`. The assembly version is
+another: the time of the build, from AutoVersioning. Nothing needs editing in a `.csproj` to cut a release.
 
 1. Merge to `main`.
 2. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `## [YYYY.Q.MMDD] — YYYY-MM-DD`

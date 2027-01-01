@@ -10,6 +10,8 @@
   - `scripts/repo-conventions.cs` is the template's current copy. New in it here: each instruction file is
     held to 40 KB, and the root's is 9.
   - The root `AGENTS.md` says where a lesson that another repository could use goes.
+  - `CONTRIBUTING.md` said the tag becomes the assembly version. It never did: the released `2026.11.16` has
+    the assembly version `2026.4.1116.1702`, the time of its build, and the tag as `PublicVersion` metadata.
   - Not taken: .NET 11, which waits for bleedink.com. Not yet exercised by a tag.
   - Verified on Windows: build with warnings as errors, 169 of 169 tests, and `check`, which conforms. The
     script took `v2027.1.101`, and refused `v2026.11.16` as malformed and `v2026.4.1231` as older than what
