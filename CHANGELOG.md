@@ -3,11 +3,14 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions follow a `YYYY.M.D` calendar scheme.
+Versions follow a `YYYY.Q.MMDD` calendar scheme, `Q` being the quarter; up to 2026.11.16 they followed `YYYY.M.D`.
 
 ---
 
 ## [Unreleased]
+
+### Changed
+- Versions follow `YYYY.Q.MMDD` from the next release on: 5 January 2027 is `2027.1.105`. Every such version sorts above the earlier ones, so updates arrive as before.
 
 ---
 
