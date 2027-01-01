@@ -1,8 +1,9 @@
 #!/usr/bin/env dotnet
 // Checks, and applies, the conventions every Bennewitz.Ninja repository carries: its GitHub
 // settings, the rulesets that gate `main` and the release tags, the documentation at its root and
-// in every top-level directory, markdown checked out as LF, a release resolved through
-// release-target.cs, and the family's quality packages pinned. The convention itself is prescribed in the template
+// in every top-level directory, how much of it a session loads as instructions, markdown checked out
+// as LF, a release resolved through release-target.cs, the family's quality packages pinned, and the
+// reference/ kit's checkouts ignored. The convention itself is prescribed in the template
 // repository's docs/repository-conventions.md; this script is how it is enforced.
 //
 // ⭐ WHY A SCRIPT AND NOT THE TEMPLATE. GitHub keeps a repository's settings outside git, so neither
@@ -15,8 +16,8 @@
 //   and the shape of both rulesets. It is identical in every repository because this file is, and
 //   `check` run from the template repository reports any copy that differs from the template's.
 //   What VARIES is in .github/repository.json: description, homepage, topics, the CI jobs `main`
-//   requires, the paths that are shipped content, and the top-level directories exempt from
-//   documentation, each with its reason.
+//   requires, the paths that are shipped content, the top-level directories exempt from
+//   documentation, and the folders whose instructions may be larger, each with its reason.
 //
 // ⛔ UNREADABLE IS NOT PASSING. A token without admin rights does not see the merge options or the
 // security settings. `check` without --admin says which items were out of its reach; `check --admin`
@@ -150,6 +151,11 @@ return verb switch
 int Check()
 {
     Documentation.Check(tree, config, findings);
+    if (!release)
+    {
+        // What a session loads is no reason to hold back a package.
+        Instructions.Check(tree, config, findings);
+    }
     Families.CheckReadmes(tree, config, findings);
     Workflows.CheckPublishing(tree, findings);
     ReleaseTarget.Check(tree, config, findings);
@@ -164,6 +170,7 @@ int Check()
         CheckProjects(props: true);
         Drift.Check(tree, remoteTree, findings);
         LineEndings.Check(tree, findings);
+        ReferenceKit.Check(tree, remoteTree, localRoot, findings);
         return Report();
     }
 
@@ -221,6 +228,7 @@ int Check()
     CheckProjects(props: true);
     Drift.Check(tree, remoteTree, findings);
     LineEndings.Check(tree, findings);
+    ReferenceKit.Check(tree, remoteTree, localRoot, findings);
     return Report();
 }
 
@@ -414,6 +422,12 @@ static class Baseline
             .Select(line => line.Trim())
             .Where(line => line.Length > 0 && !line.StartsWith('#'))];
 
+    /// <summary>
+    /// What a folder's instructions may come to, in KB of 1,000 bytes (plans/00017 decision 11). Claude
+    /// Code's own warning about such a file starts at 40,000 characters.
+    /// </summary>
+    public const int InstructionKilobytes = 40;
+
     /// <summary>GitHub's built-in repository-admin role.</summary>
     public const int AdminRoleId = 5;
 
@@ -496,7 +510,8 @@ sealed record Config(
     IReadOnlyDictionary<string, string> Undocumented,
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> PropsExempt,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? Families,
-    IReadOnlyDictionary<string, Exemption> Exempt)
+    IReadOnlyDictionary<string, Exemption> Exempt,
+    IReadOnlyDictionary<string, RecordedSize> Instructions)
 {
     // A family's stem becomes part of its tags, so it is what a ref name may hold, lower-cased.
     private static readonly Regex FamilyStem = new(@"^[a-z0-9]+(?:[._-][a-z0-9]+)*$");
@@ -580,6 +595,30 @@ sealed record Config(
             exemptions[rule] = new Exemption(why, until);
         }
 
+        // "instructions": { "<folder>": { "kb": 188, "reason": "…" } }: a folder whose instruction files
+        // may pass the family's limit, "." for the root. Recorded by the change that brings the check to
+        // a repository, and after that by the maintainer alone.
+        Dictionary<string, RecordedSize> instructions = new(StringComparer.Ordinal);
+        if (json["instructions"] is not (null or JsonObject))
+        {
+            findings.Add(Finding.Fail("repository.json", "\"instructions\" must name each folder with its record: { \"<folder>\": { \"kb\": …, \"reason\": \"…\" } }."));
+        }
+        foreach ((string folder, JsonNode? entry) in json["instructions"] as JsonObject ?? [])
+        {
+            JsonObject? fields = entry as JsonObject;
+            if (fields?["kb"] is not JsonValue size || !size.TryGetValue(out int kilobytes) || kilobytes <= Baseline.InstructionKilobytes)
+            {
+                findings.Add(Finding.Fail("repository.json", $"\"instructions\" needs a size above {Baseline.InstructionKilobytes} for \"{folder}\", in whole KB: {{ \"kb\": …, \"reason\": \"…\" }}. The family's limit covers anything smaller without a record."));
+                continue;
+            }
+            string why = fields["reason"] is JsonValue reason && reason.TryGetValue(out string? given) ? given.Trim() : "";
+            if (why.Length == 0)
+            {
+                findings.Add(Finding.Fail("repository.json", $"\"instructions\" records {kilobytes} KB for \"{folder}\" without a reason."));
+            }
+            instructions[folder.TrimEnd('/')] = new RecordedSize(kilobytes, why);
+        }
+
         // Retired by plans/00008: a repository trims when its projects say so, and two sources of
         // truth could disagree. A NOTE, so a repository that still carries it does not go red.
         if (json.ContainsKey("trimming"))
@@ -599,7 +638,8 @@ sealed record Config(
             undocumented,
             propsExempt,
             families,
-            exemptions);
+            exemptions,
+            instructions);
     }
 
     /// <summary>
@@ -760,6 +800,203 @@ static class Documentation
             findings.Add(Finding.Fail("docs", $"{path} must be exactly `{Pointer}`; what it says belongs in the AGENTS.md beside it."));
         }
     }
+}
+
+/// <summary>A size above the family's limit that repository.json's <c>"instructions"</c> records for a folder, in KB, and why.</summary>
+sealed record RecordedSize(int Kilobytes, string Reason);
+
+/// <summary>
+/// How much a session loads as instructions (plans/00017 decision 11): the root <c>CLAUDE.md</c> and
+/// what it imports when it starts, and a folder's own once it opens a file there. Each is held to
+/// <see cref="Baseline.InstructionKilobytes"/>, or to the larger size repository.json records for it.
+/// </summary>
+/// <remarks>
+/// ⭐ <b>Why a limit.</b> What a session loads, it carries in every request that follows, whatever the
+/// work is, and nothing made these files stop growing: 106 of 109 commits to the family's three largest
+/// made them bigger.
+/// ⚠ <b>Measured by Claude Code's rules</b>: an <c>@path</c> counts when it names a file here, relative
+/// to the file it stands in and up to <see cref="Hops"/> imports deep, and not inside a code span or a
+/// fence. Each file counts once, with its line endings as LF. Two shapes that no family repository has
+/// are not followed: a code span that wraps onto a second line, and a <c>.claude/CLAUDE.md</c>, which
+/// loads with the root's and is measured on its own here.
+/// A folder without a <c>CLAUDE.md</c> is measured by its <c>AGENTS.md</c>, which other tools read by
+/// name. Shipped content is not this repository's to load.
+/// </remarks>
+static class Instructions
+{
+    /// <summary>The root's key in repository.json, where any other folder is named by its path.</summary>
+    private const string Root = ".";
+
+    private const int Hops = 4;
+
+    // ⛔ Read here and not through Links, which has to stay identical to assert-packages.cs's. A list
+    // indents its fences as far as its text, so any indentation opens one.
+    private static readonly Regex Fence = new(@"^\s*(`{3,}|~{3,})");
+    private static readonly Regex CodeSpan = new(@"(`+).+?\1");
+
+    // A space inside a path is written `\ `; a path with any other backslash is not loaded.
+    private static readonly Regex Import = new(@"(?<!\S)@((?:[^\s\\]|\\ )+)(?!\S)");
+
+    public static void Check(Tree tree, Config? config, List<Finding> findings)
+    {
+        IReadOnlyDictionary<string, RecordedSize> records = config?.Instructions ?? new Dictionary<string, RecordedSize>();
+        List<string> folders = [];
+        List<string> sizes = [];
+        List<Finding> found = [];
+
+        foreach ((string folder, string entry) in Entries(tree, config?.Content ?? []))
+        {
+            string name = folder == Root ? "the root" : folder;
+            folders.Add(folder);
+
+            (int bytes, IReadOnlySet<string> loaded, string? unread) = Load(tree, entry);
+            if (unread is not null)
+            {
+                // ⛔ Not 0 bytes: a request that failed would pass files past the limit, and call their record too high.
+                found.Add(Finding.Unverified("instructions", $"{unread} could not be read, so what a session loads from {name} is not known."));
+                continue;
+            }
+
+            int kilobytes = (bytes + 999) / 1000;
+            RecordedSize? record = records.GetValueOrDefault(folder);
+            int limit = record?.Kilobytes ?? Baseline.InstructionKilobytes;
+            sizes.Add($"{name} {kilobytes}" + (record is null ? "" : $" (recorded: {limit})"));
+
+            // The root's own pointer is Documentation's to require.
+            string agents = folder + "/AGENTS.md";
+            if (tree.Files.Contains(agents) && (entry == agents || !loaded.Contains(agents)))
+            {
+                found.Add(Finding.Note("instructions", $"Claude Code does not load {agents}: no CLAUDE.md beside it imports it, and with a CLAUDE.md at the root it reads no AGENTS.md by name. Make {folder}/CLAUDE.md the single line `@AGENTS.md`."));
+            }
+
+            if (bytes > limit * 1000)
+            {
+                found.Add(Finding.Fail("instructions",
+                    $"{(folder == Root ? "The root " : "")}{entry} and what it imports are {Count(bytes)} bytes, {Count(bytes - (limit * 1000))} past the {limit} KB "
+                    + (record is null ? "limit. " : "that repository.json records. ")
+                    + (folder == Root ? "Every session carries them in every request. " : "A session carries them from the first file it opens there. ")
+                    // In words: a Windows console prints the sign itself as a question mark.
+                    + "Move as much out in the same change, to a narrower folder's AGENTS.md with a CLAUDE.md of `@AGENTS.md` beside it, or to the list a lesson belongs in; leave every rule marked with a stop sign where it is, and name each rule moved. "
+                    + (record is null
+                        ? "The change that brings this check to a repository records the sizes it finds; after that, only the maintainer records one."
+                        : "Only the maintainer raises a recorded size.")));
+            }
+            else if (record is not null && bytes <= Baseline.InstructionKilobytes * 1000)
+            {
+                found.Add(Finding.Note("repository.json", $"\"instructions\" records {limit} KB for {name}, which is down to {kilobytes}, within the family's {Baseline.InstructionKilobytes}. Remove the record."));
+            }
+            else if (record is not null && limit * 1000 * 10 > bytes * 11)
+            {
+                found.Add(Finding.Note("repository.json", $"\"instructions\" records {limit} KB for {name}, which is down to {kilobytes}. Lower the record to {kilobytes}."));
+            }
+        }
+
+        foreach (string unknown in records.Keys.Except(folders, StringComparer.Ordinal))
+        {
+            found.Add(Finding.Note("repository.json", $"\"instructions\" records a size for \"{unknown}\", which has no CLAUDE.md or AGENTS.md here. Remove the record."));
+        }
+
+        if (sizes.Count > 0)
+        {
+            findings.Add(Finding.Note("instructions", $"KB a session loads, the root's when it starts and a folder's once it opens a file there, each held to {Baseline.InstructionKilobytes}: {string.Join(", ", sizes)}."));
+        }
+        findings.AddRange(found);
+    }
+
+    /// <summary>Each folder that holds instructions, the root first, and the file they are read from.</summary>
+    private static IEnumerable<(string Folder, string Entry)> Entries(Tree tree, IReadOnlyList<string> content) =>
+        tree.Files
+            .Where(p => p[(p.LastIndexOf('/') + 1)..] is "CLAUDE.md" or "AGENTS.md")
+            .Where(p => !content.Any(prefix => p.StartsWith(prefix, StringComparison.Ordinal)))
+            .GroupBy(p => p.Contains('/') ? p[..p.LastIndexOf('/')] : Root, StringComparer.Ordinal)
+            .OrderBy(folder => folder.Key == Root ? "" : folder.Key, StringComparer.Ordinal)
+            .Select(folder => (folder.Key, folder.FirstOrDefault(p => p.EndsWith("CLAUDE.md", StringComparison.Ordinal)) ?? folder.First()));
+
+    /// <summary>A file and everything it imports: the bytes they come to and their paths, or the first that could not be read.</summary>
+    /// <remarks>⛔ Level by level, so a file imported twice is met at its shallowest, and what it imports is not cut off too early.</remarks>
+    private static (int Bytes, IReadOnlySet<string> Files, string? Unread) Load(Tree tree, string entry)
+    {
+        HashSet<string> seen = new(StringComparer.Ordinal) { entry };
+        List<string> level = [entry];
+        int bytes = 0;
+        for (int hop = 0; level.Count > 0; hop++)
+        {
+            List<string> next = [];
+            foreach (string path in level)
+            {
+                if (tree.Read(path)?.Replace("\r\n", "\n", StringComparison.Ordinal) is not { } text)
+                {
+                    return (0, seen, path);
+                }
+                bytes += Encoding.UTF8.GetByteCount(text);
+                if (hop < Hops)
+                {
+                    next.AddRange(Imports(text)
+                        .Select(target => Resolve(path, target))
+                        .OfType<string>()
+                        .Where(target => tree.Files.Contains(target) && seen.Add(target)));
+                }
+            }
+            level = next;
+        }
+        return (bytes, seen, null);
+    }
+
+    private static IEnumerable<string> Imports(string markdown)
+    {
+        string? fence = null;
+        foreach (string line in markdown.Split('\n'))
+        {
+            Match mark = Fence.Match(line);
+            if (fence is not null)
+            {
+                // A fence closes on a line of the same character, at least as long, and nothing else.
+                if (mark.Success && mark.Groups[1].Value.StartsWith(fence, StringComparison.Ordinal) && line.Trim().Trim(fence[0]).Length == 0)
+                {
+                    fence = null;
+                }
+            }
+            else if (mark.Success)
+            {
+                fence = mark.Groups[1].Value;
+            }
+            else
+            {
+                foreach (Match import in Import.Matches(CodeSpan.Replace(line, "")))
+                {
+                    yield return import.Groups[1].Value.Replace("\\ ", " ", StringComparison.Ordinal);
+                }
+            }
+        }
+    }
+
+    /// <summary>The path a target names from the file it stands in, or null when it leaves the repository.</summary>
+    private static string? Resolve(string from, string target)
+    {
+        if (target.StartsWith('/') || target.StartsWith('~'))
+        {
+            return null;
+        }
+        List<string> parts = [.. from.Split('/')[..^1]];
+        foreach (string part in target.Split('/'))
+        {
+            if (part == "..")
+            {
+                if (parts.Count == 0)
+                {
+                    return null;
+                }
+                parts.RemoveAt(parts.Count - 1);
+            }
+            else if (part is not ("" or "."))
+            {
+                parts.Add(part);
+            }
+        }
+        return string.Join('/', parts);
+    }
+
+    private static string Count(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
 }
 
 static class Workflows
@@ -1638,6 +1875,17 @@ static class Props
     public const string AutoVersioningFloor = "2026.3.916";
     private const string AutoVersioning = "Bennewitz.Ninja.AutoVersioning";
 
+    private const string Framework = "net11.0";
+
+    /// <summary>Visual Studio loads an analyzer into a .NET Framework process.</summary>
+    private const string AnalyzerFramework = "netstandard2.0";
+
+    /// <summary>
+    /// The version the family is leaving (plans/00016 of Bennewitz.Ninja.Templates): a NOTE, not a FAIL,
+    /// because a library moves only after everything that uses it has.
+    /// </summary>
+    private const string LeavingFramework = "net10.0";
+
     public static void Check(IReadOnlyList<Evaluated> projects, Config? config, string? repoName, List<Finding> findings)
     {
         if (projects.Count == 0)
@@ -1672,19 +1920,54 @@ static class Props
             }
         }
 
+        // One NOTE for all of them: a repository that waits for what uses it has every project here.
+        string[] leaving = [.. projects
+            .Where(e => FrameworkProblem(Targets(e.Properties), e.Role) is null && Targets(e.Properties).Contains(LeavingFramework))
+            .Select(e => e.Name)];
+        if (leaving.Length > 0)
+        {
+            findings.Add(Finding.Note("props", $"{leaving.Length} of {projects.Count} projects still target {LeavingFramework} and have to move to {Framework}: {string.Join(", ", leaving)}."));
+        }
+
         findings.Add(Finding.Note("props", $"{projects.Count} projects evaluated after a restore, as CI evaluates them: {string.Join(", ", roles)}."));
+    }
+
+    private static string[] Targets(JsonObject p) =>
+        (Value(p, "TargetFrameworks") is { Length: > 0 } many ? many : Value(p, "TargetFramework"))
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>One .NET version, and the family's; an analyzer, <c>netstandard2.0</c>.</summary>
+    /// <remarks>
+    /// ⛔ Two versions fail even when one of them is the family's: a check that only looked for its own
+    /// would pass a project that never finished moving. .NET Standard is not a version of .NET, so a
+    /// library may ship it beside the one, and neither is a platform: <c>net11.0-windows</c> is
+    /// .NET 11 too.
+    /// </remarks>
+    private static string? FrameworkProblem(string[] targets, string role)
+    {
+        string list = string.Join(';', targets);
+        string[] versions = [.. targets
+            .Where(t => !t.StartsWith("netstandard", StringComparison.OrdinalIgnoreCase))
+            .Select(t => t.Split('-')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+        if (versions.Length > 1)
+        {
+            return $"targets [{list}], {versions.Length} versions of .NET; a project targets one, {Framework}.";
+        }
+        if (role == "analyzer")
+        {
+            return targets.Contains(AnalyzerFramework) ? null : $"targets [{list}]; an analyzer targets {AnalyzerFramework}.";
+        }
+        return targets.Contains(Framework) || targets.Contains(LeavingFramework)
+            ? null
+            : $"targets [{list}]; the family targets {Framework}.";
     }
 
     /// <summary>Every rule for this role, each with its problem, or null where the project meets it.</summary>
     private static IEnumerable<(string Rule, string? Problem)> Rules(JsonObject p, JsonObject? debug, JsonNode? items, string role, string? repoName,
         IReadOnlyList<string> trimmedBy)
     {
-        string frameworks = Value(p, "TargetFrameworks") is { Length: > 0 } many ? many : Value(p, "TargetFramework");
-        string[] targets = frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        string wantedFramework = role == "analyzer" ? "netstandard2.0" : "net10.0";
-        yield return ("TargetFramework", targets.Contains(wantedFramework)
-            ? null
-            : $"targets [{frameworks}]; {(role == "analyzer" ? "an analyzer targets" : "the family targets")} {wantedFramework}.");
+        yield return ("TargetFramework", FrameworkProblem(Targets(p), role));
 
         yield return Expect(p, "Nullable", "enable");
         yield return Expect(p, "ImplicitUsings", "enable");
@@ -2249,17 +2532,25 @@ static class Drift
 {
     private const string Canonical = "templates/bbpkg/scripts/repo-conventions.cs";
     private const string Copy = "scripts/repo-conventions.cs";
+    private const string Kit = "reference/fetch-reference.cs";
 
     /// <summary>
     /// Every repository carries its own copy of this script, and the template's is the one they
     /// follow. The comparison ignores line endings, which a Windows checkout may have converted.
     /// </summary>
+    /// <remarks>
+    /// The reference/ kit's script is compared too, but only from the template repository against
+    /// another one (plans/00013 decision 4): inside each repository there is nothing to compare it
+    /// with, and a hash of it here would make each change to it a conventions release.
+    /// </remarks>
     public static void Check(Tree tree, bool remoteTree, List<Finding> findings)
     {
+        // Run from the template repository against another one: compare with the local copies.
+        bool fromTemplates = remoteTree && File.Exists(Canonical);
+
         string? canonical = tree.Read(Canonical);
-        if (canonical is null && remoteTree && File.Exists(Canonical))
+        if (canonical is null && fromTemplates)
         {
-            // Run from the template repository against another one: compare with the local template.
             canonical = File.ReadAllText(Canonical);
         }
         if (canonical is null)
@@ -2275,6 +2566,11 @@ static class Drift
         else if (Normalize(copy) != Normalize(canonical))
         {
             findings.Add(Finding.Fail("drift", $"{Copy} differs from the template's {Canonical}. Copy the template's over it."));
+        }
+
+        if (fromTemplates && File.Exists(Kit) && tree.Read(Kit) is { } kit && Normalize(kit) != Normalize(File.ReadAllText(Kit)))
+        {
+            findings.Add(Finding.Fail("drift", $"{Kit} differs from Bennewitz.Ninja.Templates' {Kit}. Copy that one over it, with the shields beside it."));
         }
     }
 
@@ -2416,6 +2712,71 @@ static class LineEndings
     }
 }
 
+/// <summary>
+/// A repository that keeps the family's <c>reference/</c> kit, the read-only upstream checkouts
+/// <c>reference/fetch-reference.cs</c> fetches, has git ignore <c>reference/src</c>, where every checkout
+/// is, and commits nothing under it. Any repository, with the kit or without, fails a file named
+/// <c>fetch-reference.*</c> anywhere else: an earlier script of that name still in use.
+/// </summary>
+/// <remarks>
+/// <para>
+/// ⭐ <b>In a checkout git is asked</b>, <c>git check-ignore reference/src</c>, as the script asks it
+/// before it runs, so any <c>.gitignore</c> line git honours passes. The one line the kit prescribes,
+/// <c>/reference/src</c>, also covers a checkout linked in as a symlink, which a folder pattern misses.
+/// </para>
+/// <para>
+/// ⚠ <b>Through the API git cannot be asked</b>, so <c>check --repo</c> passes only the line itself,
+/// <c>/reference/src</c> or <c>reference/src</c>, which git reads alike, and says so when it fails.
+/// </para>
+/// </remarks>
+static class ReferenceKit
+{
+    private const string Script = "reference/fetch-reference.cs";
+    private const string Checkouts = "reference/src";
+    private const string Line = "/reference/src";
+
+    public static void Check(Tree tree, bool remoteTree, string root, List<Finding> findings)
+    {
+        // plans/00013 decision 7, for every repository, kit or not: the family reads upstream sources
+        // one way, so a fetch script of the same name anywhere else is an earlier one still in use.
+        foreach (string stray in tree.Files.Where(p => p != Script && p[(p.LastIndexOf('/') + 1)..].StartsWith("fetch-reference.", StringComparison.OrdinalIgnoreCase)))
+        {
+            findings.Add(Finding.Fail("reference", $"{stray} is a fetch script outside the kit. Upstream sources are read one way, through {Script}, copied with reference/ from Bennewitz.Ninja.Templates: move what it fetches into reference/sources.json, and delete it."));
+        }
+
+        if (!tree.Files.Contains(Script))
+        {
+            return;
+        }
+
+        string[] seen = [.. tree.Files.Where(p => p == Checkouts || p.StartsWith(Checkouts + "/", StringComparison.Ordinal)).Take(3)];
+        if (seen.Length > 0)
+        {
+            findings.Add(Finding.Fail("reference", $"git sees {string.Join(", ", seen)}: a checkout under {Checkouts}/ is read-only upstream source and is never committed. Remove it from git, and keep `{Line}` in .gitignore."));
+        }
+
+        if (remoteTree)
+        {
+            string[] lines = [.. (tree.Read(".gitignore") ?? "").Split('\n').Select(l => l.Trim())];
+            if (!lines.Any(l => l is Line or Checkouts))
+            {
+                findings.Add(Finding.Fail("reference", $"{Script} is tracked, and .gitignore has no line `{Line}`, which ignores every checkout. Read through the API, git was not asked: run `check` in a checkout to have it ask, or add the line, as the kit's README gives it."));
+            }
+            return;
+        }
+
+        (int exit, string output) = Shell.Run("git", root, null, "check-ignore", "-q", Checkouts);
+        if (exit == 1)
+        {
+            findings.Add(Finding.Fail("reference", $"{Script} is tracked, and git does not ignore {Checkouts}, where every checkout is: add `{Line}` to .gitignore. The script refuses to run without it."));
+        }
+        else if (exit != 0)
+        {
+            findings.Add(Finding.Fail("reference", $"git check-ignore failed with exit {exit}, so whether {Checkouts} is ignored is unknown: {output.Trim()}"));
+        }
+    }
+}
+
 /// <summary>The repository's files: a working tree, or the default branch read through the API.</summary>
 sealed class Tree
 {
@@ -2458,11 +2819,17 @@ sealed class Tree
             .Where(e => e?["type"]?.GetValue<string>() == "blob")
             .Select(e => e!["path"]!.GetValue<string>())];
 
+        // Several checks read the same document, and each request takes most of a second.
+        Dictionary<string, string?> read = new(StringComparer.Ordinal);
         return new Tree(files, path =>
         {
+            if (read.TryGetValue(path, out string? known))
+            {
+                return known;
+            }
             (int fileStatus, string file) = api.Get($"contents/{Uri.EscapeDataString(path).Replace("%2F", "/", StringComparison.Ordinal)}?ref={branch}");
             string? content = fileStatus == 200 ? JsonNode.Parse(file)?["content"]?.GetValue<string>() : null;
-            return content is null ? null : Encoding.UTF8.GetString(Convert.FromBase64String(content.Replace("\n", "", StringComparison.Ordinal)));
+            return read[path] = content is null ? null : Encoding.UTF8.GetString(Convert.FromBase64String(content.Replace("\n", "", StringComparison.Ordinal)));
         });
     }
 }
@@ -2539,6 +2906,12 @@ static class Shell
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = input is not null,
+            // ⛔ Named, never left to the console: git and gh write UTF-8 whatever its code page is, and
+            // the .NET 11 SDK starts this script on the console's own, 437 on many machines, where
+            // SDK 10 gave it UTF-8. Unnamed, a description with an em dash never matches.
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            StandardInputEncoding = input is null ? null : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         };
         if (directory is not null)
         {

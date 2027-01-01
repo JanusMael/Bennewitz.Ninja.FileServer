@@ -4,6 +4,10 @@ name: Release
 # push is not. So the packed-vs-declared check runs before it, the package is named from
 # packages.push rather than globbed, and --skip-duplicate makes a re-run of a completed release a
 # no-op rather than a failure.
+#
+# ⭐ WHAT A RELEASE PUBLISHES is resolved by scripts/release-target.cs, not by bash here: the tag,
+# into the version, the tag and the ids. A malformed or backward version is refused before
+# anything is built.
 
 on:
   push:
@@ -43,14 +47,18 @@ jobs:
         with:
           global-json-file: global.json
 
-      # The version comes from the TAG, so the tag and the package agree by construction.
-      - name: Extract version from tag
-        id: version
+      # The version comes from the TAG, so the tag and the package agree by construction. Sets
+      # VERSION, TAG and IDS for every step below; refuses a version that is not YYYY.Q.MMDD, and one
+      # below the newest nuget.org lists for one of the ids, unless nuget.org already lists it (a
+      # re-run).
+      - name: Resolve what this release publishes
         if: env.RELEASING == 'true'
-        run: |
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+        run: >
+          dotnet run --file scripts/release-target.cs -- resolve
+          --event "$EVENT" --ref "$REF" --github-env "$GITHUB_ENV"
 
       # ⛔ Fail LOUDLY rather than publish nothing quietly. Without this, a tag with the variable
       # unset skips the push (which is gated on NUGET_USER) but still creates the GitHub Release
@@ -76,7 +84,7 @@ jobs:
         if: env.RELEASING == 'true'
         run: pwsh publish/publish.ps1 -All
         env:
-          PublicVersion: ${{ steps.version.outputs.version }}
+          PublicVersion: ${{ env.VERSION }}
 
       # The whole solution, not one project: a packable project added later then shows up in the
       # packed output, where the next step refuses it until it is classified.
@@ -84,7 +92,7 @@ jobs:
         if: env.RELEASING == 'true'
         run: dotnet pack Bennewitz.Ninja.FileServer.sln -c Release -o nupkg
         env:
-          PublicVersion: ${{ steps.version.outputs.version }}
+          PublicVersion: ${{ env.VERSION }}
 
       # ⛔ The last gate before anything becomes permanent. PackagingTests already checked the
       # project files; this checks what pack ACTUALLY produced, reading each id from the <id>
@@ -131,17 +139,18 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ⚠ NAMED, NEVER GLOBBED — and driven by packages.push rather than a list repeated here, so
-      # the declaration has exactly one home. A glob publishes whatever happens to be in the
-      # folder, and a published version is permanent.
+      # ⚠ NAMED, NEVER GLOBBED — and driven by IDS, which release-target.cs read from packages.push,
+      # rather than a list repeated here, so the declaration has exactly one home. A glob publishes
+      # whatever happens to be in the folder, and a published version is permanent.
       - name: Push the package to NuGet.org
         if: env.RELEASING == 'true' && env.NUGET_USER != ''
         run: |
           set -euo pipefail
           targets=()
-          while IFS= read -r id; do
+          read -ra ids <<< "$IDS"
+          for id in "${ids[@]}"; do
             targets+=("./nupkg/${id}.${VERSION}.nupkg")
-          done < <(grep -v '^[[:space:]]*#' packages.push | grep -v '^[[:space:]]*$')
+          done
           printf 'Pushing %s\n' "${targets[@]}"
           dotnet nuget push "${targets[@]}" \
             --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
@@ -159,9 +168,10 @@ jobs:
         run: |
           set -euo pipefail
           assets=()
-          while IFS= read -r id; do
+          read -ra ids <<< "$IDS"
+          for id in "${ids[@]}"; do
             assets+=("./nupkg/${id}.${VERSION}.nupkg")
-          done < <(grep -v '^[[:space:]]*#' packages.push | grep -v '^[[:space:]]*$')
+          done
           for rid in win-x64 win-arm64; do
             assets+=("publish/dist/Bennewitz.Ninja.FileServer-${rid}.zip")
           done
@@ -169,4 +179,4 @@ jobs:
             assets+=("publish/dist/Bennewitz.Ninja.FileServer-${rid}.tar.gz")
           done
           ls -l "${assets[@]}"
-          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes "${assets[@]}"
+          gh release create "${TAG}" --title "${TAG}" --generate-notes "${assets[@]}"

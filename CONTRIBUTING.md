@@ -128,18 +128,20 @@ pwsh publish/publish.ps1 -All
 
 ## Releasing
 
-Versions follow a `YYYY.M.D` calendar scheme, and the tag is the source of truth: the workflow
-passes it in as `PublicVersion`, which becomes both the assembly version and the NuGet package
-version. Nothing needs editing in a `.csproj` to cut a release.
+Versions follow a `YYYY.Q.MMDD` calendar scheme, `Q` being the quarter, so 5 January 2027 is
+`2027.1.105`. Releases up to `2026.11.16` followed `YYYY.M.D`. The tag is the source of truth:
+`scripts/release-target.cs` reads the version from it and refuses one that is malformed, or below the
+newest on NuGet.org, and the workflow passes it in as `PublicVersion`, which becomes both the
+assembly version and the NuGet package version. Nothing needs editing in a `.csproj` to cut a release.
 
 1. Merge to `main`.
-2. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `## [YYYY.M.D] — YYYY-MM-DD`
+2. Move the `[Unreleased]` entries in `CHANGELOG.md` under a new `## [YYYY.Q.MMDD] — YYYY-MM-DD`
    heading, and update the two link definitions at the bottom of the file.
 3. Tag and push:
 
    ```sh
-   git tag v2026.8.19
-   git push origin v2026.8.19
+   git tag v2027.1.105
+   git push origin v2027.1.105
    ```
 
 The `Release` workflow then publishes all six single-file binaries, packs the component, pushes

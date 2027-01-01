@@ -30,7 +30,7 @@ user is in [`README.md`](README.md); how to build, test and release is in
 | `samples/` | `SampleWebApp`, which installs the component from a package; not in the solution |
 | `publish/` | PowerShell scripts: per-RID publish, local pack, and the boot smoke test |
 | `docker/` | The standard and bundled-content Dockerfiles and the bundle build scripts |
-| `scripts/` | `repo-conventions.cs`, the family's conventions check, and `assert-packages.cs`, the packed-versus-declared check |
+| `scripts/` | `repo-conventions.cs`, the family's conventions check; `release-target.cs`, what a release publishes; and `assert-packages.cs`, the packed-versus-declared check |
 | `plans/` | Numbered plans; approved ones are left as approved |
 | `.github/` | The CI and release workflows, and `repository.json` |
 
@@ -48,7 +48,7 @@ user is in [`README.md`](README.md); how to build, test and release is in
 | The library's `AssemblyName` is `Bennewitz.Ninja.FileServer.Hosting`; the CLI's `PackageId` is `Bennewitz.Ninja.FileServer.Cli` | Restore fails with "Ambiguous project name", or two assemblies collide in one output folder | both `.csproj` files; CI's `Pack` step |
 | What a release publishes is named in `packages.push`, never globbed; a packable project is in `packages.push` or `packages.local` | A packable project added later ships permanently on the next tag | `PackagingTests`; `scripts/assert-packages.cs` in CI's `pack` job and before the push |
 | Every package resolves from nuget.org alone: the root `NuGet.config` clears the sources and maps `*` to it | A machine-level feed supplies a package unnoticed | `NuGet.config`; `samples/nuget.config` adds the local feed for the sample only |
-| The version is the tag, `vYYYY.M.D`, passed in as `PublicVersion`; the first release of 2027 moves to the family's `YYYY.Q.MMDD` and `scripts/release-target.cs`, never earlier, because `2026.Q.MMDD` sorts below `2026.9.23` (`PROGRESS.md`) | Every package is published as `1.0.0`, and a version on nuget.org can never be replaced | `Version` in `Bennewitz.Ninja.FileServer.csproj`; `release.yml`, step `Extract version from tag` |
+| The version is the tag, `vYYYY.Q.MMDD`, resolved by `scripts/release-target.cs` and passed in as `PublicVersion`. Releases up to `2026.11.16` were `YYYY.M.D`, and every `2027.1.MMDD` sorts above them | Every package is published as `1.0.0`, and a version on nuget.org can never be replaced | `Version` in `Bennewitz.Ninja.FileServer.csproj`; `release.yml`, step `Resolve what this release publishes`, which refuses a malformed or backward version |
 | `THIRD-PARTY-NOTICES.md` travels in the package, every archive and both images | The vendored `github-markdown.min.css` is redistributed without its MIT notice | the library `.csproj`; `Publish-Rid.ps1`; both Dockerfiles; CI's `docker` job |
 | A local `settings.json` is never published or committed | A release archive leaks a machine's paths | `CopyToPublishDirectory` `Never` in the CLI `.csproj`; `.gitignore` |
 | Warnings are errors | A warning ships, including a missing XML doc on public API | `Directory.Build.props` |
@@ -80,7 +80,7 @@ gh workflow run release.yml
 ## Checklists
 
 **Releasing:** `CONTRIBUTING.md`, "Releasing". Move `[Unreleased]` in `CHANGELOG.md` under the new
-version and update its link definitions, tag `vYYYY.M.D` and push. Once the package is live on
+version and update its link definitions, tag `vYYYY.Q.MMDD` and push. Once the package is live on
 nuget.org, bump `FileServerVersion` in `samples/SampleWebApp/SampleWebApp.csproj`, never before.
 
 **Adding a mount option:** the property on `FileServerMountOptions` with XML docs; its
@@ -97,6 +97,14 @@ mutation and the test that must fail for each.
 **Adding a top-level directory:** give it an `AGENTS.md` and a `CLAUDE.md` containing `@AGENTS.md`,
 or exempt it in `.github/repository.json` under `undocumented`, with the reason. CI fails until
 one of the two is done.
+
+**Passing on a lesson:** a gotcha, a trap or a correction that another repository could use goes to the
+session of [Bennewitz.Ninja.Templates](https://github.com/JanusMael/Bennewitz.Ninja.Templates) by
+message, with the versions and the measurement or source behind it. That session passes it on to its
+list, one of the family's
+[shared lessons](https://github.com/JanusMael/Bennewitz.Ninja.Templates/blob/main/docs/repository-conventions.md#shared-lessons).
+When no session can be reached, open an issue there. Keep no copy here; what only this repository
+needs goes in its own documents.
 
 **Every change:** update `PROGRESS.md` in the same commit, and `CHANGELOG.md` under `[Unreleased]`
 when a user would notice. Commits are Conventional Commits.

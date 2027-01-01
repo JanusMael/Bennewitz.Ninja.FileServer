@@ -61,8 +61,8 @@ public sealed class PackagingTests
     }
 
     /// <summary>
-    /// No release step globs, and both publishing steps take their list from
-    /// <c>packages.push</c> rather than repeating it.
+    /// No release step globs, and both publishing steps take their list from <c>IDS</c>, which
+    /// <c>release-target.cs</c> resolves from <c>packages.push</c>, rather than repeating it.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -88,11 +88,15 @@ public sealed class PackagingTests
         Assert.DoesNotContain("*.zip", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("*.tar.gz", workflow, StringComparison.Ordinal);
 
-        int declarationReads = workflow.Split("packages.push").Length - 1;
+        Assert.Contains("scripts/release-target.cs -- resolve", workflow, StringComparison.Ordinal);
+
+        int idReads = workflow.Split("read -ra ids <<< \"$IDS\"").Length - 1;
         Assert.True(
-            declarationReads >= 3,
-            "The push, the GitHub release and the preflight summary should each read packages.push; " +
-            $"found {declarationReads} reference(s). A step that stops reading it stops publishing what is declared.");
+            idReads == 2,
+            $"The push and the GitHub release should each read the resolved IDS; found {idReads}. " +
+            "A step that stops reading them stops publishing what is declared.");
+
+        Assert.Contains("packages.push", workflow, StringComparison.Ordinal);
     }
 
     /// <summary>

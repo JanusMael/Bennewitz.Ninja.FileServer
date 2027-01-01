@@ -1,5 +1,21 @@
 # Progress
 
+## Unreleased
+
+- **The family's version scheme and `scripts/release-target.cs` are adopted,** on 2027-01-01, on the
+  maintainer's word, as decided 2026-11-10 (below). The exemption from `release-target` lapsed that day, so
+  `check` failed until this. The next release is tagged `v2027.1.MMDD`.
+  - `release.yml` takes the version, the tag and the ids from the script, in place of its own bash. A version
+    that is not `YYYY.Q.MMDD`, or is below the newest on nuget.org, is refused before anything is built.
+  - `scripts/repo-conventions.cs` is the template's current copy. New in it here: each instruction file is
+    held to 40 KB, and the root's is 9.
+  - The root `AGENTS.md` says where a lesson that another repository could use goes.
+  - Not taken: .NET 11, which waits for bleedink.com. Not yet exercised by a tag.
+  - Verified on Windows: build with warnings as errors, 169 of 169 tests, and `check`, which conforms. The
+    script took `v2027.1.101`, and refused `v2026.11.16` as malformed and `v2026.4.1231` as older than what
+    nuget.org lists. A pack at `2027.1.101` held the one declared package, by the name the push step builds.
+    Against the old `release.yml`, `PackagingTests` fails. The container image is left to CI.
+
 ## Released in 2026.11.16
 
 **Decided 2026-11-16: release now, as `v2026.11.16`.** It ships the ReadyToRun fix and is the first
@@ -33,7 +49,7 @@ From the Inspections consolidation (`plans/00009` in Bennewitz.Ninja.Templates),
   method returning `MarkdownPipeline` with a defaulted token failed BNAQ1001 and BNAQ1002.
 - `NuGet.config` is the template's again, with its warning about a subdirectory mapping a pattern
   to nuget.org.
-- **Decided 2026-11-10: the version scheme changes at the first 2027 release.** Until then this
+- **Decided 2026-11-10, and done 2027-01-01: the version scheme changes at the first 2027 release.** Until then this
   repository releases `vYYYY.M.D` and does not adopt `scripts/release-target.cs`: a quarter-scheme
   version such as `2026.4.1110` sorts below the published `2026.9.23`, so nuget.org and every update
   would keep treating 2026.9.23 as newest. The first release of 2027 adopts `release-target.cs`

@@ -15,7 +15,7 @@ why.
 | `MountRequestTests`, `MountAuthorizationTests` | Requests through a `TestServer`: listings, Markdown, headers, assets, and `RequireAuthorization` covering downloads |
 | `MarkdownHighlightingTests` | Fenced-code tokenising and escaping |
 | `Architecture/AssemblyQualityTests` | AssemblyQuality's BNAQ1001, BNAQ1002 (with `Markdig` and `ColorCode` named), BNAQ1004 and BNAQ1005 over the compiled library, `Bennewitz.Ninja.FileServer.Hosting` |
-| `Packaging/PackagingTests` | Every packable project under `src/` is in `packages.push` or `packages.local`, and `release.yml` globs nothing and takes its ids from `packages.push` |
+| `Packaging/PackagingTests` | Every packable project under `src/` is in `packages.push` or `packages.local`, and `release.yml` globs nothing and takes its ids from `scripts/release-target.cs`, which reads `packages.push` |
 | `Infrastructure/` | `FileServerTestHost`, `TempDirectory`, `TestAuthenticationHandler`, and `SymlinkFact`, `WindowsFact`, `ShortNameFact` |
 
 ## Rules
